@@ -114,6 +114,7 @@ var ProfileAgent = map[string]bool{
 	"mem_review":            true, // list/mark observations whose review_after lifecycle is stale
 	"mem_pin":               true, // local pin for context priority
 	"mem_unpin":             true, // local unpin for context priority
+	"mem_list_types":        true, // discover distinct observation types in use for a project (ENGRAM-1)
 }
 
 // ProfileAdmin contains tools for TUI, dashboards, and manual curation
@@ -272,7 +273,7 @@ func registerTools(srv *server.MCPServer, s *store.Store, cfg MCPConfig, allowli
 					mcp.Description("Search query — natural language or keywords"),
 				),
 				mcp.WithString("type",
-					mcp.Description("Filter by type: tool_use, file_change, command, file_read, search, manual, decision, architecture, bugfix, pattern"),
+					mcp.Description("Filter by type. Common examples: decision, architecture, bugfix, pattern, config, discovery, learning — but any string is valid. Use mem_list_types to see the real set of types saved for this project instead of guessing from this list."),
 				),
 				mcp.WithString("project",
 					mcp.Description("Filter by project name. Ignored when all_projects=true."),
@@ -321,6 +322,8 @@ FORMAT for content — use this structured format:
 
 TITLE should be short and searchable, like: "JWT auth middleware", "FTS5 query sanitization", "Fixed N+1 in user list"
 
+TIP: not sure what types are already in use for this project? Call mem_list_types first instead of guessing.
+
 Examples:
   title: "Switched from sessions to JWT"
   type: "decision"
@@ -340,7 +343,7 @@ Examples:
 					mcp.Description("Backward-compatible alias for content. Prefer content for new clients."),
 				),
 				mcp.WithString("type",
-					mcp.Description("Category: decision, architecture, bugfix, pattern, config, discovery, learning (default: manual)"),
+					mcp.Description("Category — any string is valid; common examples: decision, architecture, bugfix, pattern, config, discovery, learning (default: manual). Call mem_list_types to see the real set already used for this project."),
 				),
 				mcp.WithString("session_id",
 					mcp.Description("Session ID to associate with (default: manual-save-{project})"),
@@ -809,6 +812,24 @@ Duplicates are automatically detected and skipped — safe to call multiple time
 				mcp.WithString("check", mcp.Description("Optional diagnostic check code to run")),
 			),
 			handleDoctor(s, cfg),
+		)
+	}
+
+	// ─── mem_list_types (profile: agent, deferred) ──────────────────────
+	if shouldRegister("mem_list_types", allowlist) {
+		srv.AddTool(
+			mcp.NewTool("mem_list_types",
+				mcp.WithDescription("List the distinct observation `type` values actually saved for a project. Use this before choosing a type for mem_save, or before filtering mem_search by type, to see what's really in use instead of guessing from examples."),
+				mcp.WithDeferLoading(true),
+				mcp.WithTitleAnnotation("List Observation Types"),
+				mcp.WithReadOnlyHintAnnotation(true),
+				mcp.WithDestructiveHintAnnotation(false),
+				mcp.WithIdempotentHintAnnotation(true),
+				mcp.WithOpenWorldHintAnnotation(false),
+				mcp.WithString("project", mcp.Description("Project to inspect (omit for auto-detect)")),
+				mcp.WithString("scope", mcp.Description("Filter by scope: project (default) or personal")),
+			),
+			handleListTypes(s, cfg),
 		)
 	}
 
@@ -1735,6 +1756,50 @@ func handleDoctor(s *store.Store, cfg MCPConfig) server.ToolHandlerFunc {
 			result.IsError = true
 		}
 		return result, nil
+	}
+}
+
+func handleListTypes(s *store.Store, cfg MCPConfig) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		projectOverride, _ := req.GetArguments()["project"].(string)
+		scopeArg, _ := req.GetArguments()["scope"].(string)
+
+		detRes, err := resolveReadProjectWithProcessOverride(s, projectOverride, cfg.DefaultProject)
+		if err != nil {
+			var upe *unknownProjectError
+			if errors.As(err, &upe) {
+				return errorWithMeta("unknown_project", fmt.Sprintf("Project %q not found in store", upe.Name), upe.AvailableProjects), nil
+			}
+			return mcp.NewToolResultError(fmt.Sprintf("Project resolution failed: %s", err)), nil
+		}
+		project := detRes.Project
+		project, _ = store.NormalizeProject(project)
+
+		// REQ-391 mirror (see handleSearch, mcp.go:1001-1007): personal scope is
+		// cross-project by definition. When scope=personal and no explicit project
+		// override was given, clear the project filter so types from all projects
+		// are visible, not just the auto-detected one.
+		queryProject := project
+		if scopeArg == "personal" && strings.TrimSpace(projectOverride) == "" {
+			queryProject = ""
+		}
+
+		types, err := s.ListObservationTypes(queryProject, scopeArg)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Failed to list types: %s", err)), nil
+		}
+		if types == nil {
+			types = []string{}
+		}
+
+		out, marshalErr := jsonMarshal(map[string]any{
+			"project": project,
+			"types":   types,
+		})
+		if marshalErr != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("List types JSON error: %s", marshalErr)), nil
+		}
+		return mcp.NewToolResultText(string(out)), nil
 	}
 }
 

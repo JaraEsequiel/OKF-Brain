@@ -1622,6 +1622,7 @@ func TestResolveToolsAgentProfile(t *testing.T) {
 		"mem_review",          // lifecycle review list/maintenance
 		"mem_pin",             // local context priority
 		"mem_unpin",           // local context priority
+		"mem_list_types",      // discover distinct observation types in use for a project (ENGRAM-1)
 	}
 	for _, tool := range expectedTools {
 		if !result[tool] {
@@ -2259,7 +2260,7 @@ func TestNewServerWithToolsNilRegistersAll(t *testing.T) {
 		"mem_suggest_topic_key", "mem_capture_passive", "mem_save_prompt",
 		"mem_update", "mem_delete", "mem_stats", "mem_timeline", "mem_merge_projects",
 		"mem_current_project", "mem_judge", "mem_compare", "mem_doctor", "mem_review",
-		"mem_pin", "mem_unpin",
+		"mem_pin", "mem_unpin", "mem_list_types",
 	}
 
 	for _, name := range allTools {
@@ -2364,9 +2365,9 @@ func TestNewServerBackwardsCompatible(t *testing.T) {
 	srv := NewServer(s)
 	tools := srv.ListTools()
 
-	// 18 agent + 4 admin = 22 total.
-	if len(tools) != 22 {
-		t.Errorf("NewServer should register all 22 tools, got %d", len(tools))
+	// 19 agent + 4 admin = 23 total.
+	if len(tools) != 23 {
+		t.Errorf("NewServer should register all 23 tools, got %d", len(tools))
 	}
 }
 
@@ -2380,9 +2381,9 @@ func TestProfileConsistency(t *testing.T) {
 		combined[tool] = true
 	}
 
-	// 18 agent + 4 admin = 22 total.
-	if len(combined) != 22 {
-		t.Errorf("agent + admin should cover all 22 tools, got %d", len(combined))
+	// 19 agent + 4 admin = 23 total.
+	if len(combined) != 23 {
+		t.Errorf("agent + admin should cover all 23 tools, got %d", len(combined))
 	}
 
 	// Verify no overlap between profiles
@@ -2710,9 +2711,9 @@ func TestNewServerWithConfig(t *testing.T) {
 		t.Fatal("expected MCP server instance")
 	}
 	tools := srv.ListTools()
-	// Should have all 22 tools (18 agent + 4 admin).
-	if len(tools) != 22 {
-		t.Errorf("NewServerWithConfig should register all 22 tools, got %d", len(tools))
+	// Should have all 23 tools (19 agent + 4 admin).
+	if len(tools) != 23 {
+		t.Errorf("NewServerWithConfig should register all 23 tools, got %d", len(tools))
 	}
 }
 
@@ -7378,5 +7379,130 @@ func TestHandleSearch_MatchModeInvalidError(t *testing.T) {
 	}
 	if strings.Contains(text, "Try simpler keywords") {
 		t.Fatalf("parameter-validation error must not contain query-advice suffix \"Try simpler keywords\", got: %s", text)
+	}
+}
+
+func TestHandleListTypes_RegisteredInAgentProfile(t *testing.T) {
+	if !ProfileAgent["mem_list_types"] {
+		t.Fatalf("mem_list_types must be registered in ProfileAgent")
+	}
+}
+
+func TestHandleListTypes_NotInAdminProfile(t *testing.T) {
+	if ProfileAdmin["mem_list_types"] {
+		t.Fatalf("mem_list_types must not be registered in ProfileAdmin")
+	}
+}
+
+func TestHandleListTypesReturnsCustomType(t *testing.T) {
+	// AC-1 (TC-1.1), at the tool layer
+	s := newMCPTestStore(t)
+	if err := s.CreateSession("s-mcp-types-1", "engram", "/work/engram"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := s.AddObservation(store.AddObservationParams{
+		SessionID: "s-mcp-types-1",
+		Type:      "person",
+		Title:     "profile",
+		Content:   "content",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("AddObservation: %v", err)
+	}
+
+	res, err := handleListTypes(s, MCPConfig{})(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{"project": "engram"}}})
+	if err != nil {
+		t.Fatalf("handleListTypes: %v", err)
+	}
+	envelope := callResultJSON(t, res)
+	if envelope["project"] != "engram" {
+		t.Fatalf("envelope=%v", envelope)
+	}
+	types, ok := envelope["types"].([]any)
+	if !ok {
+		t.Fatalf("expected types array in envelope, got %v", envelope)
+	}
+	found := false
+	for _, ty := range types {
+		if ty.(string) == "person" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected \"person\" in discovered types, got %v", types)
+	}
+}
+
+func TestHandleListTypesEmptyProjectReturnsEmptyEnvelope(t *testing.T) {
+	// AC-2 (TC-2.1), at the tool layer
+	s := newMCPTestStore(t)
+	if err := s.CreateSession("s-mcp-types-2", "empty-project", "/work/empty"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	res, err := handleListTypes(s, MCPConfig{})(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{"project": "empty-project"}}})
+	if err != nil {
+		t.Fatalf("handleListTypes: %v", err)
+	}
+	envelope := callResultJSON(t, res)
+	if envelope["project"] != "empty-project" {
+		t.Fatalf("envelope=%v", envelope)
+	}
+	types, ok := envelope["types"].([]any)
+	if ok && len(types) != 0 {
+		t.Fatalf("expected empty types, got %v", types)
+	}
+}
+
+func TestHandleListTypesUnknownProjectReturnsStructuredError(t *testing.T) {
+	// Error state: an explicitly unknown project must surface a structured error, not fabricate an empty result
+	s := newMCPTestStore(t)
+	res, err := handleListTypes(s, MCPConfig{})(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{"project": "definitely-does-not-exist"}}})
+	if err != nil {
+		t.Fatalf("handleListTypes: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected an error result for an unknown project, got %+v", res)
+	}
+}
+
+func TestHandleListTypesPersonalScopeIsCrossProject(t *testing.T) {
+	// D4 / REQ-391 mirror: scope=personal with no explicit project override clears
+	// the project filter, matching handleSearch's own personal-scope behavior
+	// (mcp.go:1001-1007) — personal scope is cross-project by definition.
+	s := newMCPTestStore(t)
+	if err := s.CreateSession("s-mcp-types-3", "some-other-project", "/work/other"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := s.AddObservation(store.AddObservationParams{
+		SessionID: "s-mcp-types-3",
+		Type:      "person",
+		Title:     "profile",
+		Content:   "content",
+		Project:   "some-other-project",
+		Scope:     "personal",
+	}); err != nil {
+		t.Fatalf("AddObservation: %v", err)
+	}
+
+	// No project override — cfg.DefaultProject resolves auto-detection to a DIFFERENT
+	// project than "some-other-project"; the type must still surface because scope is personal.
+	res, err := handleListTypes(s, MCPConfig{DefaultProject: "unrelated-project"})(context.Background(), mcppkg.CallToolRequest{Params: mcppkg.CallToolParams{Arguments: map[string]any{"scope": "personal"}}})
+	if err != nil {
+		t.Fatalf("handleListTypes: %v", err)
+	}
+	envelope := callResultJSON(t, res)
+	types, ok := envelope["types"].([]any)
+	if !ok {
+		t.Fatalf("expected types array in envelope, got %v", envelope)
+	}
+	found := false
+	for _, ty := range types {
+		if ty.(string) == "person" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected personal-scope type from a different project to be visible cross-project, got %v", types)
 	}
 }
