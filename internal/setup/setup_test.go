@@ -190,6 +190,17 @@ func TestInstallCodexInjectsTOMLAndIsIdempotent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
+	// This test verifies TOML injection/idempotency only (installCodex's config-writing
+	// path, before the best-effort plugin install). Leaving lookPathFn unmocked let it
+	// fall through to the real system codex CLI when one happened to be on PATH, making
+	// the test a flaky, network/environment-dependent integration test instead of a
+	// hermetic unit test (ENGRAM-5 s08 coverage audit, pre-existing and unrelated to that
+	// ticket's diff). Force the "codex CLI not found" branch so this test only exercises
+	// the config-writing logic it's actually asserting on.
+	lookPathFn = func(string) (string, error) {
+		return "", errors.New("codex not found")
+	}
+
 	configPath := filepath.Join(home, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
