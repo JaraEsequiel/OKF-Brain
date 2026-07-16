@@ -48,6 +48,7 @@ For schema details, use [DOCS.md — Database Schema](../../DOCS.md#database-sch
 - Soft delete (`deleted_at`) hides data without physically deleting it unless explicit hard delete is used.
 - Write tools resolve the project from cwd/config; do not invent a project when there is ambiguity.
 - Search is progressive: compact results first, `mem_get_observation` only when full content is needed.
+- `EndSession` never leaves `sessions.summary` empty when a summary exists: if the caller doesn't pass an explicit (non-blank) summary, it backfills from the session's latest `session_summary` observation (`internal/store/store.go`'s `latestSessionSummaryObservationTx`) before falling back to `NULL`.
 
 ## Local store change checklist
 
