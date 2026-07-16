@@ -953,3 +953,72 @@ func TestStoreClosedExtraServerBranchesE2E(t *testing.T) {
 	}
 	exportResp.Body.Close()
 }
+
+func TestSessionEndBackfillsSummaryFromObservationE2E(t *testing.T) {
+	// AC-1 + AC-4, exercised through the real HTTP contract
+	s, ts := newE2EServer(t)
+	client := ts.Client()
+
+	if err := s.CreateSession("s-e2e-backfill", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(store.AddObservationParams{
+		SessionID: "s-e2e-backfill",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "e2e backfilled content",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add session_summary observation: %v", err)
+	}
+
+	resp := postJSON(t, client, ts.URL+"/sessions/s-e2e-backfill/end", map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+
+	getResp, err := client.Get(ts.URL + "/sessions/s-e2e-backfill")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", getResp.StatusCode)
+	}
+	body := decodeJSON[struct {
+		Summary *string `json:"summary"`
+	}](t, getResp)
+	if body.Summary == nil || *body.Summary != "e2e backfilled content" {
+		t.Fatalf("expected backfilled summary over HTTP, got %+v", body.Summary)
+	}
+
+	// AC-4: explicit summary still wins, exercised on a second session in the same test
+	if err := s.CreateSession("s-e2e-explicit", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(store.AddObservationParams{
+		SessionID: "s-e2e-explicit",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "should be ignored",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add session_summary observation: %v", err)
+	}
+	resp2 := postJSON(t, client, ts.URL+"/sessions/s-e2e-explicit/end", map[string]any{"summary": "explicit wins over HTTP"})
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp2.StatusCode)
+	}
+	getResp2, err := client.Get(ts.URL + "/sessions/s-e2e-explicit")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if getResp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", getResp2.StatusCode)
+	}
+	body2 := decodeJSON[struct {
+		Summary *string `json:"summary"`
+	}](t, getResp2)
+	if body2.Summary == nil || *body2.Summary != "explicit wins over HTTP" {
+		t.Fatalf("expected explicit summary to win over HTTP, got %+v", body2.Summary)
+	}
+}
