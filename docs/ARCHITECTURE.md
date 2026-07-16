@@ -73,6 +73,7 @@ Next session starts → Previous session context is injected automatically
 | `mem_review` | List observations whose `review_after` lifecycle is stale; `mark_reviewed` resets the local review cycle |
 | `mem_judge` | Record a verdict for a pending memory conflict surfaced by `mem_save` |
 | `mem_compare` | Persist a semantic relation verdict between two existing observations |
+| `mem_list_types` | List the distinct observation `type` values actually saved for a project, instead of guessing from examples |
 
 ---
 
@@ -175,6 +176,8 @@ When you are not sure which key to use, call `mem_suggest_topic_key` before `mem
 - `learning/*` — team knowledge and onboarding notes
 
 If none of these families fit, it is usually fine to skip the key and let `mem_save` create a plain observation.
+
+Not sure which `type` values already exist for a project? Call `mem_list_types` (optionally with `scope`) before `mem_save`/`mem_suggest_topic_key` to see the real, in-use set instead of guessing from the family list above — the store does not restrict `type` to a fixed enum.
 
 ### Hierarchical keys — max 2 levels
 

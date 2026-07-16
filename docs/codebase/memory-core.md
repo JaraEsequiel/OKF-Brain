@@ -48,6 +48,7 @@ For schema details, use [DOCS.md — Database Schema](../../DOCS.md#database-sch
 - Soft delete (`deleted_at`) hides data without physically deleting it unless explicit hard delete is used.
 - Write tools resolve the project from cwd/config; do not invent a project when there is ambiguity.
 - Search is progressive: compact results first, `mem_get_observation` only when full content is needed.
+- `type` is a free-form string, not a fixed enum; `ListObservationTypes` (`internal/store/store.go`) returns the distinct, non-deleted `type` values in use for a project/scope so agents can discover real values via the `mem_list_types` MCP tool instead of guessing from example lists.
 
 ## Local store change checklist
 
