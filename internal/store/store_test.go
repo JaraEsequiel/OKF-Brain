@@ -3336,6 +3336,265 @@ func TestEndSessionEdgeCases(t *testing.T) {
 	}
 }
 
+func TestEndSessionBackfillsFromSessionSummaryObservation(t *testing.T) {
+	// AC-1: session ends without explicit summary → backfills from the session_summary observation
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-backfill", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-backfill",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "worked on the backfill fix",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add session_summary observation: %v", err)
+	}
+
+	if err := s.EndSession("s-backfill", ""); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-backfill")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary == nil || *sess.Summary != "worked on the backfill fix" {
+		t.Fatalf("expected backfilled summary, got %+v", sess.Summary)
+	}
+}
+
+func TestEndSessionIgnoresNonSessionSummaryObservationTypes(t *testing.T) {
+	// AC-1 negative (TC-1.2): observations of other types must not be used as a backfill source
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-wrong-type", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-wrong-type",
+		Type:      "decision",
+		Title:     "unrelated decision",
+		Content:   "not a session summary",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add decision observation: %v", err)
+	}
+
+	if err := s.EndSession("s-wrong-type", ""); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-wrong-type")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary != nil {
+		t.Fatalf("expected NULL summary (no session_summary observation), got %q", *sess.Summary)
+	}
+}
+
+func TestEndSessionBackfillUsesMostRecentSessionSummaryObservation(t *testing.T) {
+	// AC-3 (TC-3.1): multiple session_summary observations → most recent by created_at wins
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-multi-summary", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-multi-summary",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "first summary",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add first session_summary observation: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-multi-summary",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "second summary",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add second session_summary observation: %v", err)
+	}
+
+	if err := s.EndSession("s-multi-summary", ""); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-multi-summary")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary == nil || *sess.Summary != "second summary" {
+		t.Fatalf("expected most recent summary to win, got %+v", sess.Summary)
+	}
+}
+
+func TestEndSessionBackfillTiebreaksByIDOnEqualTimestamps(t *testing.T) {
+	// AC-3 negative/boundary (TC-3.2): identical created_at resolves deterministically via id DESC,
+	// not flakily — two observations inserted back-to-back commonly share the same
+	// datetime('now') second-resolution timestamp, which is exactly the case this guards.
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-tiebreak", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-tiebreak",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "earlier by insert order",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add first session_summary observation: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-tiebreak",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "later by insert order",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add second session_summary observation: %v", err)
+	}
+
+	if err := s.EndSession("s-tiebreak", ""); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-tiebreak")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary == nil || *sess.Summary != "later by insert order" {
+		t.Fatalf("expected id-DESC tie-break to pick the later insert, got %+v", sess.Summary)
+	}
+}
+
+func TestEndSessionExplicitSummaryNotOverwrittenByBackfill(t *testing.T) {
+	// AC-4 (TC-4.1): explicit summary in the call takes precedence over any session_summary observation
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-explicit-wins", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-explicit-wins",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "observation content, should be ignored",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add session_summary observation: %v", err)
+	}
+
+	if err := s.EndSession("s-explicit-wins", "explicit summary wins"); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-explicit-wins")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary == nil || *sess.Summary != "explicit summary wins" {
+		t.Fatalf("expected explicit summary to win, got %+v", sess.Summary)
+	}
+}
+
+func TestEndSessionWhitespaceOnlySummaryTriggersBackfill(t *testing.T) {
+	// AC-4 negative (TC-4.2): whitespace-only summary is treated as absent, not explicit
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-whitespace", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-whitespace",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "backfilled despite whitespace body",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add session_summary observation: %v", err)
+	}
+
+	if err := s.EndSession("s-whitespace", "   "); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-whitespace")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary == nil || *sess.Summary != "backfilled despite whitespace body" {
+		t.Fatalf("expected whitespace-only summary to be treated as absent, got %+v", sess.Summary)
+	}
+}
+
+func TestEndSessionExcludesSoftDeletedSessionSummaryObservation(t *testing.T) {
+	// D3 / AC-2 support: a soft-deleted session_summary observation must not be used as a backfill
+	// source — the eligible set must correctly resolve to "none found", same as having zero
+	// observations at all.
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-soft-deleted", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	obsID, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-soft-deleted",
+		Type:      "session_summary",
+		Title:     "Session summary: engram",
+		Content:   "should never be used, will be deleted",
+		Project:   "engram",
+	})
+	if err != nil {
+		t.Fatalf("add session_summary observation: %v", err)
+	}
+	if err := s.DeleteObservation(obsID, false); err != nil {
+		t.Fatalf("soft-delete observation: %v", err)
+	}
+
+	if err := s.EndSession("s-soft-deleted", ""); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-soft-deleted")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary != nil {
+		t.Fatalf("expected NULL summary (only observation is soft-deleted), got %q", *sess.Summary)
+	}
+}
+
+func TestEndSessionWhitespaceOnlySummaryWithNoObservationStaysNull(t *testing.T) {
+	// AC-2 boundary: a whitespace-only body with nothing to backfill from must still resolve to
+	// NULL, not to the literal whitespace string — this is why the implementation must reset to
+	// empty on "not found", not just leave the original (untrimmed) caller value in place.
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-whitespace-empty", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	if err := s.EndSession("s-whitespace-empty", "   "); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+
+	sess, err := s.GetSession("s-whitespace-empty")
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	if sess.Summary != nil {
+		t.Fatalf("expected NULL summary, got %q", *sess.Summary)
+	}
+}
+
 func TestTimelineHandlesMissingSessionRecord(t *testing.T) {
 	s := newTestStore(t)
 

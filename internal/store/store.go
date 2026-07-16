@@ -2029,9 +2029,26 @@ func (s *Store) CreateSession(id, project, directory string) error {
 
 func (s *Store) EndSession(id string, summary string) error {
 	return s.withTx(func(tx *sql.Tx) error {
+		// Preserve the caller's exact value on the true-explicit path (today's behavior stores the
+		// raw, untrimmed string) — only the emptiness *check* is trimmed, per D2.
+		finalSummary := summary
+		if strings.TrimSpace(summary) == "" {
+			obs, err := s.latestSessionSummaryObservationTx(tx, id)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if obs != nil {
+				finalSummary = obs.Content
+			} else {
+				// Nothing to backfill from — reset to empty so nullableString stores NULL, not the
+				// caller's original whitespace/empty value verbatim (AC-2's boundary case).
+				finalSummary = ""
+			}
+		}
+
 		res, err := s.execHook(tx,
 			`UPDATE sessions SET ended_at = datetime('now'), summary = ? WHERE id = ?`,
-			nullableString(summary), id,
+			nullableString(finalSummary), id,
 		)
 		if err != nil {
 			return err
@@ -5777,6 +5794,21 @@ func (s *Store) getObservationBySyncIDTx(tx *sql.Tx, syncID string, includeDelet
 	}
 	query += ` ORDER BY id DESC LIMIT 1`
 	row := tx.QueryRow(query, syncID)
+	var o Observation
+	if err := scanObservationRow(row, &o); err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+func (s *Store) latestSessionSummaryObservationTx(tx *sql.Tx, sessionID string) (*Observation, error) {
+	row := tx.QueryRow(
+		`SELECT `+observationSelectColumns+`
+		 FROM observations
+		 WHERE session_id = ? AND type = 'session_summary' AND deleted_at IS NULL
+		 ORDER BY created_at DESC, id DESC LIMIT 1`,
+		sessionID,
+	)
 	var o Observation
 	if err := scanObservationRow(row, &o); err != nil {
 		return nil, err
