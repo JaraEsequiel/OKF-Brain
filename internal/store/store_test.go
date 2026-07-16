@@ -8838,3 +8838,64 @@ func TestListObservationTypesEmptyProjectIsCrossProject(t *testing.T) {
 		t.Fatalf("expected cross-project personal-scope type to be visible with empty project, got %v", types)
 	}
 }
+
+func TestSearchFiltersByTypeReturnsEmptyForUnusedType(t *testing.T) {
+	// AC-3 (TC-3.1): filtering by a type never used in the project returns zero results, not an error
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-search-type-1", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-search-type-1",
+		Type:      "decision",
+		Title:     "database choice",
+		Content:   "chose sqlite for the database migration",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add observation: %v", err)
+	}
+
+	results, err := s.Search("database", SearchOptions{Project: "engram", Type: "person", Limit: 10})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("expected zero results for an unused type filter, got %d", len(results))
+	}
+}
+
+func TestSearchFiltersByTypeReturnsMatchesForInUseType(t *testing.T) {
+	// AC-3 negative/regression (TC-3.2): filtering by an in-use type is unaffected by this ticket
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-search-type-2", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-search-type-2",
+		Type:      "decision",
+		Title:     "database choice",
+		Content:   "chose sqlite for the database migration",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add decision observation: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-search-type-2",
+		Type:      "bugfix",
+		Title:     "database timeout",
+		Content:   "fixed a database connection timeout",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add bugfix observation: %v", err)
+	}
+
+	results, err := s.Search("database", SearchOptions{Project: "engram", Type: "decision", Limit: 10})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(results) != 1 || results[0].Type != "decision" {
+		t.Fatalf("expected exactly one decision-type result, got %+v", results)
+	}
+}
