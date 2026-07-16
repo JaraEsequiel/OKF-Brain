@@ -8694,3 +8694,147 @@ func TestSearchMatchMode_EmptyQueryAnyReturnsError(t *testing.T) {
 		t.Fatal("expected error for empty query with match_mode=any, got nil")
 	}
 }
+
+func TestListObservationTypesReturnsCustomType(t *testing.T) {
+	// AC-1 (TC-1.1): a custom type not in any hardcoded hint list is discoverable
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-types-1", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-types-1",
+		Type:      "person",
+		Title:     "profile",
+		Content:   "content",
+		Project:   "engram",
+	}); err != nil {
+		t.Fatalf("add observation: %v", err)
+	}
+
+	types, err := s.ListObservationTypes("engram", "project")
+	if err != nil {
+		t.Fatalf("list observation types: %v", err)
+	}
+	found := false
+	for _, ty := range types {
+		if ty == "person" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected \"person\" in discovered types, got %v", types)
+	}
+}
+
+func TestListObservationTypesIsolatedByProject(t *testing.T) {
+	// AC-1 negative (TC-1.2): a type used only in a different project must not leak
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-types-2", "other-project", "/tmp/other"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-types-2",
+		Type:      "person",
+		Title:     "profile",
+		Content:   "content",
+		Project:   "other-project",
+	}); err != nil {
+		t.Fatalf("add observation: %v", err)
+	}
+
+	types, err := s.ListObservationTypes("engram", "project")
+	if err != nil {
+		t.Fatalf("list observation types: %v", err)
+	}
+	for _, ty := range types {
+		if ty == "person" {
+			t.Fatalf("expected \"person\" to stay isolated to its own project, got %v", types)
+		}
+	}
+}
+
+func TestListObservationTypesEmptyProjectReturnsEmpty(t *testing.T) {
+	// AC-2 (TC-2.1): a project with zero observations returns an empty set, no error
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-types-3", "empty-project", "/tmp/empty"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	types, err := s.ListObservationTypes("empty-project", "project")
+	if err != nil {
+		t.Fatalf("list observation types: %v", err)
+	}
+	if len(types) != 0 {
+		t.Fatalf("expected empty result, got %v", types)
+	}
+}
+
+func TestListObservationTypesExcludesSoftDeleted(t *testing.T) {
+	// AC-2 negative (TC-2.2): a type whose only observations are soft-deleted must not leak
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-types-4", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	obsID, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-types-4",
+		Type:      "person",
+		Title:     "profile",
+		Content:   "content",
+		Project:   "engram",
+	})
+	if err != nil {
+		t.Fatalf("add observation: %v", err)
+	}
+	if err := s.DeleteObservation(obsID, false); err != nil {
+		t.Fatalf("soft-delete observation: %v", err)
+	}
+
+	types, err := s.ListObservationTypes("engram", "project")
+	if err != nil {
+		t.Fatalf("list observation types: %v", err)
+	}
+	for _, ty := range types {
+		if ty == "person" {
+			t.Fatalf("expected soft-deleted-only type to be excluded, got %v", types)
+		}
+	}
+}
+
+func TestListObservationTypesEmptyProjectIsCrossProject(t *testing.T) {
+	// D4: an empty project argument means "no project filter" — needed so the tool
+	// layer (Task 2) can mirror handleSearch's REQ-391 personal-scope behavior
+	// (personal scope is cross-project by definition).
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-types-5", "project-a", "/tmp/a"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if _, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-types-5",
+		Type:      "person",
+		Title:     "profile",
+		Content:   "content",
+		Project:   "project-a",
+		Scope:     "personal",
+	}); err != nil {
+		t.Fatalf("add observation: %v", err)
+	}
+
+	types, err := s.ListObservationTypes("", "personal")
+	if err != nil {
+		t.Fatalf("list observation types: %v", err)
+	}
+	found := false
+	for _, ty := range types {
+		if ty == "person" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected cross-project personal-scope type to be visible with empty project, got %v", types)
+	}
+}

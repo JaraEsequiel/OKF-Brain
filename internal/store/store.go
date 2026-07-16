@@ -4503,6 +4503,37 @@ func (s *Store) ListProjectNames() ([]string, error) {
 	return results, rows.Err()
 }
 
+// ListObservationTypes returns the distinct observation types in use for a
+// project/scope, excluding soft-deleted rows. No normalization is applied —
+// type values are matched exactly as stored (design ENGRAM-1, D3). An empty
+// project means "no project filter" (cross-project) — the caller decides when
+// that applies (see handleListTypes's REQ-391 mirror for personal scope).
+func (s *Store) ListObservationTypes(project, scope string) ([]string, error) {
+	sqlQ := `SELECT DISTINCT type FROM observations WHERE scope = ? AND deleted_at IS NULL`
+	args := []any{normalizeScope(scope)}
+	if project != "" {
+		sqlQ += ` AND LOWER(project) = ?`
+		args = append(args, project)
+	}
+	sqlQ += ` ORDER BY type`
+
+	rows, err := s.queryItHook(s.db, sqlQ, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []string
+	for rows.Next() {
+		var ty string
+		if err := rows.Scan(&ty); err != nil {
+			return nil, err
+		}
+		results = append(results, ty)
+	}
+	return results, rows.Err()
+}
+
 // ProjectStats holds aggregate statistics for a single project.
 type ProjectStats struct {
 	Name             string   `json:"name"`
